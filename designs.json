@@ -45,7 +45,7 @@
    0.150095,
    0.135085
   ],
-  "note": "r_i = 0.9^i, the tapered chain of Fraternali et al. Sec. 3.2 (5 mm striker, 10 % taper)"
+  "note": "r_i = 0.9^i, the 10 % tapered chain of Fraternali et al. Sec. 3.2 (5 mm striker, length 77.84 mm)"
  },
  "best_taper_down": {
   "r": [
@@ -166,5 +166,53 @@
    0.135
   ],
   "note": "differential evolution (6 runs x 400 generations) + coordinate search; own calculation"
+ },
+ "fpd_ga_journal": {
+  "r": [
+   0.658325,
+   0.64016,
+   0.62805,
+   0.720605,
+   0.142785,
+   0.153165,
+   0.57269,
+   0.98962,
+   0.891875,
+   0.14538,
+   0.14019,
+   0.540685,
+   0.147975,
+   0.62632,
+   0.15057,
+   0.141055,
+   0.135865,
+   0.13673,
+   0.144515
+  ],
+  "note": "GA design of Fraternali et al. 2010 Sec. 3.2 (journal version): printed genes x_opt, r_i = (0.675 + 4.325 x_i) mm / 5 mm; length 77.0656 mm"
+ },
+ "two_subchain_best": {
+  "r": [
+   1.0,
+   1.0,
+   1.0,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135,
+   0.135
+  ],
+  "note": "best ordered heavy/light two-subchain design on a grid (Zhou et al. 2023 family): 3 x 1.0, then 16 x 0.135"
  }
 }

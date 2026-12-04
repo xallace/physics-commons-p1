@@ -1,4 +1,4 @@
-"""Certify the comparison designs for P1-19 with check.py and write comparison.json / comparison.md.
+"""Evaluate the comparison designs for P1-19 with check.py and write comparison.json / comparison.md.
 
 Usage: python -I compare.py designs.json
 designs.json: {"name": {"r": [...], "note": "..."}, ...}
@@ -31,11 +31,13 @@ def main(path):
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "comparison.json"), "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=1)
-    rows = ["| Design | J (certified) | error estimate | sum r_i | note |", "|---|---|---|---|---|"]
+    rows = ["| Design | J (benchmark) | error estimate | sum r_i | length (mm, 5 mm striker) | note |",
+            "|---|---|---|---|---|---|"]
     for name, v in sorted(out.items(), key=lambda kv: kv[1].get("J", 9)):
-        rows.append("| %s | %s | %s | %.4f | %s |" % (
-            name, "%.6f" % v["J"] if v["valid"] else "not certified",
-            "%.0e" % v["error_estimate"] if "error_estimate" in v else "", v["sum_r"], v["note"]))
+        rows.append("| %s | %s | %s | %.4f | %.4f | %s |" % (
+            name, "%.6f" % v["J"] if v["valid"] else "no benchmark value",
+            "%.0e" % v["error_estimate"] if "error_estimate" in v else "", v["sum_r"], 10.0 * v["sum_r"],
+            v["note"]))
     with open(os.path.join(here, "comparison.md"), "w", encoding="utf-8") as fh:
         fh.write("\n".join(rows) + "\n")
 

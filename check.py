@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Checker (draft) for the proposed Physics Commons problem
-"Size-optimal Hertzian granular protector" (working name P1).
+"""Checker for the proposed Physics Commons problem
+"Size-optimal Hertzian granular protector" (working name P1, Physics Commons issue #178).
 
 Model (dimensionless, see problem statement):
   * body 0 is the striker: radius 1, mass 1, initial speed 1 towards the wall;
@@ -21,6 +21,15 @@ Submission format:
   {"instance": "P1-19", "radii": [r_1, ..., r_N], "claimed_J": 0.0699047}
   r_1 is the bead touching the striker, r_N the bead touching the wall. claimed_J is optional.
 
+Status of the numbers: J is a numerical benchmark value, not a validated enclosure. It comes from
+velocity Verlet at two step sizes (h and h/2 of the smallest contact time scale) and a Richardson
+estimate; a design is accepted only if both runs reach the end of the event and agree within
+TOL_CONV. The whole event is integrated, including late recontacts, but step refinement does not
+prove an upper bound on the continuous-time supremum of the wall force. The verdict therefore
+reports, for both runs, the stopping diagnostics (final time, steps, final overlaps and approach
+speeds, energy drift, wall impulse) and the wall-contact episodes with their peaks, so that the
+margin between the main peak and every later wall peak can be read off.
+
 Pure Python 3.8+, no dependencies. Walter Lehn (xallace), 2026-12-04, written with the help of
 Claude (Anthropic).
 """
@@ -30,19 +39,22 @@ import sys
 
 F_REF = 2.0 * (5.0 / 8.0) ** 0.6
 
-# Instance data. record_J is the best certified value known to the proposer when the problem
+# Instance data. record_J is the best benchmark value known to the proposer when the problem
 # was submitted (own calculation, see the issue text); improvements must beat it by RECORD_MARGIN.
 INSTANCES = {
     # Size-optimization setting of Fraternali, Porter & Daraio (2010), Sec. 3.2, in units of the
-    # striker radius: 19 beads, radii in [0.675 mm, 5 mm] / 5 mm, total length <= 78.8 mm.
-    # record_J: certified J = 0.0699047 of the proposer's design (example_submission.json), rounded up.
+    # striker radius: 19 beads, radii in [0.675 mm, 5 mm] / 5 mm. The journal version fixes the chain
+    # length at 7.78 cm (arXiv v2: 7.88 cm); P1-19 uses 78.8 mm as an upper bound, which contains the
+    # 10 % tapered chain (77.84 mm) and the printed GA design of the journal version (77.0656 mm).
+    # record_J: benchmark J = 0.0699047 of the proposer's design (example_submission.json), rounded up.
     "P1-19": {"N": 19, "rmin": 0.135, "rmax": 1.0, "sum_max": 7.88, "record_J": 0.069905},
 }
 
 H_COARSE = 0.01        # time step as a fraction of the smallest contact time scale
 H_FINE = 0.005
-MAX_STEPS = 6_000_000  # per run; designs that do not finish within this are not certified
-TOL_CONV = 1e-5        # max |J(h) - J(h/2)| for a certified value
+MAX_STEPS = 6_000_000  # per run; designs that do not finish within this get no benchmark value
+TOL_CONV = 1e-5        # max |J(h) - J(h/2)| for an accepted benchmark value
+TOP_PEAKS = 5          # number of largest wall-contact episodes reported per run
 TOL_CLAIM = 1e-5       # max |claimed_J - J| for the claim to be accepted
 RECORD_MARGIN = 1e-4   # a new record must be below the old one by at least this much
 BOUND_TOL = 1e-12      # tolerance on the box and length constraints
@@ -74,7 +86,14 @@ def f_ref(v0=1.0, kscale=1.0):
 
 
 def simulate(radii, h, v0=1.0, kscale=1.0, max_steps=MAX_STEPS):
-    """Velocity Verlet with exact free-flight jumps. Returns a dict with J and diagnostics."""
+    """Velocity Verlet with exact free-flight jumps. Returns a dict with J and diagnostics.
+
+    The event ends when no body is in contact and no gap can close any more, i.e. all overlaps are
+    <= 0, v_0 <= v_1 <= ... <= v_N and v_N <= 0. Diagnostics: final time and step count, number of
+    exact free-flight jumps, final overlaps and approach speeds (both must be <= 0), energy drift,
+    impulse taken by the wall (momentum balance), time and pair of the last contact, and the
+    wall-contact episodes with their peaks.
+    """
     R, m, k, kw, tau = _setup(radii, v0, kscale)
     n = len(R)
     N = n - 1
@@ -87,10 +106,19 @@ def simulate(radii, h, v0=1.0, kscale=1.0, max_steps=MAX_STEPS):
     a = [0.0] * n
     t = 0.0
     steps = 0
+    jumps = 0
     fmax = 0.0
     tpeak = 0.0
     fw1 = fw2 = 0.0
     contact = False
+    # wall-contact episodes: maximal runs of steps with a positive wall force
+    in_wall = False
+    n_episodes = 0
+    ep_start = ep_peak = ep_tpk = 0.0
+    top = []  # (peak force, time of peak, episode start, last sample with contact), largest first
+    t_first_wall = t_last_wall = t_last_contact = None
+    last_pair = t_last_pair = None  # contact j: bodies j-1 and j (body 0 = striker); j = N + 1: bead N and wall
+    fr = f_ref(v0, kscale)
     sqrt = math.sqrt
     while True:
         if not contact:
@@ -111,6 +139,7 @@ def simulate(radii, h, v0=1.0, kscale=1.0, max_steps=MAX_STEPS):
                 for i in range(n):
                     u[i] += v[i] * tn
                 t += tn
+                jumps += 1
         for i in range(n):
             u[i] += v[i] * dt + a[i] * hdt2
         f = [0.0] * n
@@ -122,52 +151,91 @@ def simulate(radii, h, v0=1.0, kscale=1.0, max_steps=MAX_STEPS):
                 f[j - 1] -= F
                 f[j] += F
                 contact = True
+                last_pair = j
         fw = 0.0
         d = u[N]
         if d > 0.0:
             fw = kw * d * sqrt(d)
             f[N] -= fw
             contact = True
+            last_pair = N + 1
         for i in range(n):
             an = f[i] * invm[i]
             v[i] += 0.5 * (a[i] + an) * dt
             a[i] = an
         t += dt
         steps += 1
+        if contact:
+            t_last_contact = t
+            t_last_pair = last_pair
         # peak of the sampled wall force, refined by a parabola through three samples
         if fw1 > 0.0 and fw1 >= fw2 and fw1 >= fw:
             den = 2.0 * fw1 - fw2 - fw
             pk = fw1 + (fw - fw2) ** 2 / (8.0 * den) if den > 0.0 else fw1
+            if pk > ep_peak:
+                ep_peak = pk
+                ep_tpk = t - dt
             if pk > fmax:
                 fmax = pk
                 tpeak = t - dt
+        if fw > 0.0:
+            t_last_wall = t
+            if not in_wall:
+                in_wall = True
+                n_episodes += 1
+                ep_start, ep_peak, ep_tpk = t, 0.0, t
+                if t_first_wall is None:
+                    t_first_wall = t
+        elif in_wall:
+            in_wall = False
+            top.append((ep_peak, ep_tpk, ep_start, t_last_wall))
+            top.sort(reverse=True)
+            del top[TOP_PEAKS:]
         fw2, fw1 = fw1, fw
         if steps >= max_steps:
             return {"ok": False, "reason": "event not finished within %d steps" % max_steps,
-                    "J_so_far": fmax / f_ref(v0, kscale), "t": t, "steps": steps}
+                    "J_so_far": fmax / fr, "t": t, "steps": steps}
     ke = 0.5 * sum(mi * vi * vi for mi, vi in zip(m, v))
-    e0 = 0.5 * v0 * v0
-    return {"ok": True, "J": fmax / f_ref(v0, kscale), "t_peak": tpeak, "t_end": t,
-            "steps": steps, "energy_error": abs(ke - e0) / e0, "v_final": v}
+    e0 = 0.5 * m[0] * v0 * v0
+    overlaps = [u[j - 1] - u[j] for j in range(1, n)] + [u[N]]
+    approach = [v[j - 1] - v[j] for j in range(1, n)] + [v[N]]
+    peaks = [{"J": p / fr, "t_peak": tp, "t_start": ts, "t_stop": te} for p, tp, ts, te in top]
+    return {"ok": True, "J": fmax / fr, "t_peak": tpeak, "t_end": t,
+            "steps": steps, "free_flight_jumps": jumps, "energy_error": abs(ke - e0) / e0,
+            "max_final_overlap": max(overlaps), "max_final_approach_speed": max(approach),
+            "wall_impulse": m[0] * v0 - math.fsum(mi * vi for mi, vi in zip(m, v)),
+            "wall_episodes": n_episodes, "t_first_wall": t_first_wall, "t_last_wall": t_last_wall,
+            "t_last_contact": t_last_contact,
+            "last_contact": None if t_last_pair is None else (
+                "bead %d and wall" % N if t_last_pair == N + 1 else "bodies %d and %d" % (t_last_pair - 1, t_last_pair)),
+            "wall_peaks": peaks,
+            "J_second_episode": peaks[1]["J"] if len(peaks) > 1 else 0.0, "v_final": v}
 
 
-def certify(radii, max_steps=MAX_STEPS):
-    """J at two step sizes; certified if both runs finish and agree within TOL_CONV."""
+RUN_KEYS = ("J", "t_peak", "t_end", "steps", "free_flight_jumps", "energy_error", "max_final_overlap",
+            "max_final_approach_speed", "wall_impulse", "wall_episodes", "t_first_wall", "t_last_wall",
+            "t_last_contact", "last_contact", "wall_peaks", "J_second_episode", "v_final")
+
+
+def evaluate(radii, max_steps=MAX_STEPS):
+    """J at two step sizes; accepted as a benchmark value if both runs finish and agree within TOL_CONV."""
     c = simulate(radii, H_COARSE, max_steps=max_steps)
     if not c["ok"]:
-        return {"certified": False, "reason": "coarse run: " + c["reason"]}
+        return {"accepted": False, "reason": "coarse run: " + c["reason"]}
     f = simulate(radii, H_FINE, max_steps=2 * max_steps)
     if not f["ok"]:
-        return {"certified": False, "reason": "fine run: " + f["reason"]}
+        return {"accepted": False, "reason": "fine run: " + f["reason"]}
     diff = abs(c["J"] - f["J"])
     # Velocity Verlet is second order: Richardson extrapolation of the two runs
     out = {"J": f["J"] + (f["J"] - c["J"]) / 3.0, "J_h": c["J"], "J_h2": f["J"], "error_estimate": diff / 3.0,
            "t_peak": f["t_peak"], "t_end": f["t_end"], "steps_fine": f["steps"],
-           "energy_error": f["energy_error"]}
+           "energy_error": f["energy_error"],
+           "runs": {"h=%g" % H_COARSE: {k: c[k] for k in RUN_KEYS},
+                    "h=%g" % H_FINE: {k: f[k] for k in RUN_KEYS}}}
     if diff > TOL_CONV:
-        out.update(certified=False, reason="J changes by %.3g between h and h/2 (limit %.1g)" % (diff, TOL_CONV))
+        out.update(accepted=False, reason="J changes by %.3g between h and h/2 (limit %.1g)" % (diff, TOL_CONV))
     else:
-        out["certified"] = True
+        out["accepted"] = True
     return out
 
 
@@ -209,10 +277,11 @@ def check(sub, max_steps=MAX_STEPS):
     if problems:
         verdict["reasons"] = problems
         return verdict
-    cert = certify(radii, max_steps=max_steps)
-    verdict.update({k: v for k, v in cert.items() if k not in ("certified", "reason")})
-    if not cert["certified"]:
-        verdict["reasons"] = ["not certified: " + cert["reason"]]
+    cert = evaluate(radii, max_steps=max_steps)
+    verdict.update({k: v for k, v in cert.items() if k not in ("accepted", "reason")})
+    verdict["sum_r"] = math.fsum(radii)
+    if not cert["accepted"]:
+        verdict["reasons"] = ["no benchmark value: " + cert["reason"]]
         return verdict
     reasons = []
     if claimed is not None and abs(claimed - cert["J"]) > TOL_CLAIM:
@@ -278,8 +347,8 @@ def selftest():
         results.append((name, bool(ok), detail))
 
     # 1. bare wall: J must be 1
-    r = certify([])
-    rec("bare wall gives J = 1", r["certified"] and abs(r["J"] - 1) < 1e-6,
+    r = evaluate([])
+    rec("bare wall gives J = 1", r["accepted"] and abs(r["J"] - 1) < 1e-6,
         "J = %.9f (h: %.9f, h/2: %.9f)" % (r.get("J", float("nan")), r.get("J_h", 0), r.get("J_h2", 0)))
     # 2. two equal spheres, no wall in the way of the first contact: closed-form Hertz peak
     #    (striker on one free bead of radius 1: reduced mass 1/2, kappa sqrt(1/2))
@@ -317,6 +386,15 @@ def selftest():
     ordered = all(vf[i] <= vf[i + 1] + 1e-12 for i in range(len(vf) - 1)) and vf[-1] <= 1e-12
     rec("energy conserved, final velocities ordered away from the wall",
         rr["energy_error"] < 1e-6 and ordered, "energy error %.2e" % rr["energy_error"])
+    # 4b. stopping diagnostics are consistent: the final state meets the stopping condition, the wall
+    #     took at least the striker's momentum, and the global peak is the largest episode peak
+    stop_ok = (rr["max_final_overlap"] <= 0.0 and rr["max_final_approach_speed"] <= 0.0
+               and rr["wall_impulse"] >= 1.0 and rr["wall_episodes"] >= 1
+               and rr["t_last_wall"] <= rr["t_last_contact"] <= rr["t_end"]
+               and abs(rr["wall_peaks"][0]["J"] - rr["J"]) < 1e-15)
+    rec("stopping diagnostics consistent", stop_ok,
+        "max overlap %.2e, max approach speed %.2e, wall impulse %.6f, %d wall episodes"
+        % (rr["max_final_overlap"], rr["max_final_approach_speed"], rr["wall_impulse"], rr["wall_episodes"]))
     # 5. independent RK4 integrator agrees (first wall loading dominates for this design)
     j_rk4 = _rk4_peak(design, 0.01)
     rec("RK4 cross-check", abs(j_rk4 - base) < 2e-5, "Verlet %.8f, RK4 %.8f" % (base, j_rk4))
