@@ -1,6 +1,6 @@
 # Size-optimal Hertzian granular protector (P1-19)
 
-These are the materials for a problem proposed to [Physics Commons](https://github.com/OpenRSI-Foundation/physics-commons): the checker, an example submission, certified comparison values, and the search code that found the current record.
+These are the materials for a problem proposed to Physics Commons in [issue #178](https://github.com/OpenRSI-Foundation/physics-commons/issues/178): the checker, an example submission, certified comparison values, and the search code that found the current record. The issue links commit `c3a97dd`.
 
 ## Problem
 
